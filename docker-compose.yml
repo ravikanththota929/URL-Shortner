@@ -1,0 +1,70 @@
+services:
+  postgres:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-urlshortener}
+      POSTGRES_USER: ${POSTGRES_USER:-urlshortener}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev_only_change_me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      # Exposed for local development convenience (psql/DB client access).
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-urlshortener} -d ${POSTGRES_DB:-urlshortener}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      # Exposed for local development convenience (redis-cli access).
+      - "6379:6379"
+    # No named volume: Redis is used strictly as a cache in this system's
+    # architecture (Postgres is the source of truth, per ADR-009/ADR-011 in
+    # docs/architecture-decisions.md), so cache contents are intentionally
+    # disposable and do not need to survive a container restart.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      SERVER_PORT: 8080
+      # JPA/Flyway are now active (Feature 1 / AI-006). These environment
+      # variables override the inert local defaults in application.yml,
+      # giving the containerized app real PostgreSQL connectivity, enabling
+      # Flyway migrations to actually run, and enabling the DB health
+      # indicator now that a real database is genuinely reachable.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-urlshortener}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-urlshortener}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-dev_only_change_me}
+      SPRING_FLYWAY_ENABLED: "true"
+      MANAGEMENT_HEALTH_DB_ENABLED: "true"
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      MANAGEMENT_HEALTH_REDIS_ENABLED: "true"
+      # No fallback default here (unlike the other env vars above): the
+      # dev-only salt baked into application.yml must never be used outside
+      # local `mvn clean verify` runs. `.env.example` documents this; `.env`
+      # (git-ignored) or real secret management must supply a strong value
+      # in any environment this compose file is actually used to run.
+      APP_ANALYTICS_VISITOR_HASH_SALT: ${APP_ANALYTICS_VISITOR_HASH_SALT:?APP_ANALYTICS_VISITOR_HASH_SALT must be set — see .env.example}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

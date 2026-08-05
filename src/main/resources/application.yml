@@ -1,0 +1,113 @@
+spring:
+  application:
+    name: url-shortener
+
+  # Real JPA/DataSource beans ARE created (ShortUrlRepository/ShortUrlService
+  # need them), but configured so the full application context can still
+  # start locally with no live PostgreSQL connection:
+  #  - a plausible JDBC URL must be present, otherwise Spring Boot cannot
+  #    build a DataSource bean at all;
+  #  - Hikari's initialization-fail-timeout is disabled so the pool does not
+  #    eagerly validate connectivity at startup — connections are only
+  #    attempted lazily, on first actual use;
+  #  - Hibernate is told the dialect explicitly and not to read JDBC
+  #    metadata at startup, avoiding an eager "detect the dialect" connection;
+  #  - ddl-auto is "none" because Flyway (not Hibernate) owns schema
+  #    management in this project.
+  # In Docker/production, SPRING_DATASOURCE_* environment variables (see
+  # docker-compose.yml) override these placeholder values with real
+  # connectivity. See docs/architecture-decisions.md ADR-015.
+  datasource:
+    url: jdbc:postgresql://localhost:5432/urlshortener
+    username: urlshortener
+    password: dev_local_default
+    hikari:
+      initialization-fail-timeout: -1
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    properties:
+      hibernate:
+        # An explicit dialect IS required here: with allow_jdbc_metadata_access
+        # disabled (so Hibernate never opens a connection at startup just to
+        # inspect the database), Hibernate has no other way to resolve the
+        # dialect, and fails fast with "Unable to determine Dialect" if it's
+        # left unset. `allow_jdbc_metadata_access` (not the deprecated
+        # `hibernate.temp.use_jdbc_metadata_defaults`) is the current property
+        # name for skipping that eager metadata connection at startup.
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        boot:
+          allow_jdbc_metadata_access: false
+
+  # Disabled by default so Flyway never attempts a connection when run
+  # locally without PostgreSQL; docker-compose.yml overrides this to `true`
+  # via SPRING_FLYWAY_ENABLED for real environments (ADR-014/ADR-015).
+  flyway:
+    enabled: false
+
+  # Redis: Lettuce (Spring Boot's default client) is lazy by nature — simply
+  # having these beans configured does not force a connection attempt at
+  # startup, unlike the PostgreSQL/Hikari situation above. A short command
+  # timeout is set so a redirect request never hangs waiting on an
+  # unreachable Redis; RedirectService/RedisRedirectCacheService are
+  # responsible for catching failures and falling back to PostgreSQL.
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 200ms
+      connect-timeout: 200ms
+      repositories:
+        # Redis is used only as a cache (via StringRedisTemplate) — no Redis
+        # repository interfaces exist. Disabling repository scanning removes
+        # an informational "could not safely identify store assignment" log
+        # line that otherwise appears because both Spring Data JPA and Redis
+        # are on the classpath.
+        enabled: false
+
+management:
+  endpoint:
+    health:
+      show-details: never
+  health:
+    # The DB health indicator would otherwise report DOWN (failing
+    # /actuator/health) whenever PostgreSQL isn't reachable, which is the
+    # normal case on this local machine. docker-compose.yml overrides this to
+    # `true` via MANAGEMENT_HEALTH_DB_ENABLED for real environments.
+    db:
+      enabled: false
+    # Same reasoning as above, for Redis: locally there is no Redis to reach,
+    # so the health indicator is disabled by default and re-enabled via
+    # MANAGEMENT_HEALTH_REDIS_ENABLED in docker-compose.yml.
+    redis:
+      enabled: false
+
+app:
+  short-code:
+    length: 7
+  base-url: http://localhost:8080
+  redirect-cache:
+    ttl: 10m
+    negative-ttl: 30s
+  click-events:
+    executor:
+      core-pool-size: 2
+      max-pool-size: 4
+      queue-capacity: 500
+      shutdown-wait: 20s
+  analytics:
+    default-range-days: 30
+    max-range-days: 90
+    top-n-limit: 10
+    # Development-only default — MUST be overridden via
+    # APP_ANALYTICS_VISITOR_HASH_SALT (or equivalent secret management) in
+    # any real deployment. See VisitorHashService / ADR-006.
+    visitor-hash-salt: dev-only-insecure-visitor-hash-salt-change-me
+  rate-limit:
+    # Scope: POST /api/v1/urls only (ADR-008). Redis-backed fixed-window
+    # counter; fails open (allows the request) if Redis is unreachable —
+    # see RedisRateLimitService.
+    enabled: true
+    requests-per-window: 10
+    window: 1m
